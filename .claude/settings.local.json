@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(node src/db/migrate.js)",
+      "Bash(node src/db/seeds.js)",
+      "Bash(timeout 5 node src/app.js)",
+      "mcp__Claude_Preview__preview_start",
+      "Bash(curl -s \"https://www.evolutionapi.linikrodrigues.com.br/instance/fetchInstances\" -H \"apikey: 429683C4C977415CAAFCCE10F7D57E11\")",
+      "Bash(curl -sv \"https://www.evolutionapi.linikrodrigues.com.br/instance/fetchInstances\" -H \"apikey: 429683C4C977415CAAFCCE10F7D57E11\")",
+      "Bash(curl -sv \"https://evolutionapi.linikrodrigues.com.br/instance/fetchInstances\" -H \"apikey: 429683C4C977415CAAFCCE10F7D57E11\")",
+      "Bash(curl -s \"https://evolutionapi.linikrodrigues.com.br/instance/fetchInstances\" -H \"apikey: 429683C4C977415CAAFCCE10F7D57E11\")",
+      "Bash(python -c ' *)",
+      "Bash(node -e ' *)",
+      "Bash(curl -s -X POST https://evolutionapi.linikrodrigues.com.br/webhook/set/ret2 -H 'apikey: 429683C4C977415CAAFCCE10F7D57E11' -H 'Content-Type: application/json' -d '{\"url\":\"http://localhost:3001/webhook/evolution\",\"webhook_by_events\":false,\"webhook_base64\":false,\"events\":[\"MESSAGES_UPSERT\"]}')",
+      "Bash(curl -s https://evolutionapi.linikrodrigues.com.br/instance/fetchInstances -H 'apikey: 429683C4C977415CAAFCCE10F7D57E11')",
+      "Bash(python3 -c ' *)",
+      "Bash(tar -czf /tmp/wa-backend.tar.gz --exclude=backend/node_modules --exclude=backend/data --exclude=backend/uploads backend/)",
+      "Read(//tmp/**)",
+      "Bash(python3 -)"
+    ]
+  }
+}

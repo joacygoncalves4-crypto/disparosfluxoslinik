@@ -5,7 +5,9 @@ import toast from 'react-hot-toast';
 import api from '../api/client';
 import StatusBadge from '../components/StatusBadge';
 
-const STATUSES = ['', 'pending', 'sending', 'sent', 'failed', 'replied', 'reply_sent'];
+const STATUSES = ['', 'pending', 'in_progress', 'sent', 'failed', 'replied', 'reply_sent'];
+
+const STEP_ICONS = { text: '💬', audio: '🔊', image: '🖼️', video: '🎥' };
 
 export default function CampaignDetail() {
   const { id } = useParams();
@@ -111,6 +113,38 @@ export default function CampaignDetail() {
           </div>
         ))}
       </div>
+
+      {/* Sequência de passos */}
+      {(campaign.steps || []).length > 0 && (
+        <div className="card space-y-2">
+          <p className="text-sm font-semibold text-gray-300">Sequência de mensagens</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            {campaign.steps.map((s, i) => (
+              <div key={s.id} className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-xs">
+                  <span>{STEP_ICONS[s.type] || '📨'}</span>
+                  <span className="font-medium capitalize">{s.type}</span>
+                  {s.type === 'text' && s.content && (
+                    <span className="text-gray-500 max-w-[120px] truncate">— {s.content}</span>
+                  )}
+                </div>
+                {i < campaign.steps.length - 1 && (
+                  <div className="flex items-center gap-1 text-gray-600 text-xs">
+                    <span>→</span>
+                    {campaign.steps[i+1].delay_seconds > 0 && (
+                      <span className="text-yellow-500">
+                        {campaign.steps[i+1].delay_seconds >= 60
+                          ? `${Math.round(campaign.steps[i+1].delay_seconds/60)}min`
+                          : `${campaign.steps[i+1].delay_seconds}s`}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Barra de progresso */}
       <div className="card space-y-2">

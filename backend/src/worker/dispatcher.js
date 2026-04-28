@@ -1,43 +1,33 @@
 /**
- * Dispatcher — worker de disparo com anti-bloqueio completo.
+ * Dispatcher com suporte a SEQUÊNCIA DE PASSOS.
  *
- * Regras implementadas:
- * - Horário comercial (configurável)
- * - Limite diário por instância
- * - Rotação entre instâncias a cada N envios (batch aleatório 5-10)
- * - Intervalo aleatório 40-90s entre mensagens
- * - Pausa longa a cada 20-30 envios (2-5 min)
- * - Presence "composing" antes do send
- * - LOCK transacional por lead (status=sending)
- * - Ordem randomizada da fila
+ * Fluxo por lead:
+ *  1. Pega lead pending → marca in_progress + atribui instância
+ *  2. Envia passo 1 (ex: áudio)
+ *  3. Agenda passo 2 daqui X segundos (ex: 60s)
+ *  4. No próximo tick, pega leads in_progress com next_step_at <= agora
+ *  5. Envia passo 2 (ex: texto)
+ *  6. Repete até acabar os passos → marca sent
  */
 
-const db = require('../db/database');
-const evo = require('../services/evolutionApi');
-const { fileToBase64, getMimeType } = require('../services/mediaService');
+const db    = require('../db/database');
+const evo   = require('../services/evolutionApi');
+const media = require('../services/mediaService');
 
-let timer = null;
+let timer   = null;
 let running = false;
 
-// --- helpers ----------------------------------------------------------
+// ─── helpers ──────────────────────────────────────────────────────────────────
 
-function rand(min, max) {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
-}
-
-function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms));
-}
+function rand(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function sleep(ms)      { return new Promise(r => setTimeout(r, ms)); }
 
 function isBusinessHour(startH, endH) {
-  const now = new Date();
-  const h = now.getHours();
+  const h = new Date().getHours();
   return h >= startH && h < endH;
 }
 
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
+function todayStr() { return new Date().toISOString().slice(0, 10); }
 
 function getDailyCount(instanceId) {
   const row = db.prepare(
@@ -48,92 +38,78 @@ function getDailyCount(instanceId) {
 
 function incrementDailyCount(instanceId) {
   db.prepare(
-    `INSERT INTO daily_counts(instance_id, date, count) VALUES(?,?,1)
-     ON CONFLICT(instance_id, date) DO UPDATE SET count=count+1`
+    `INSERT INTO daily_counts(instance_id,date,count) VALUES(?,?,1)
+     ON CONFLICT(instance_id,date) DO UPDATE SET count=count+1`
   ).run(instanceId, todayStr());
 }
 
-// Tenta pegar um lead com LOCK transacional
-// Retorna o lead com status marcado como 'sending', ou null
-function acquireLead(campaignId, instanceId) {
-  let lead = null;
-  db.transaction(() => {
-    // Seleciona aleatoriamente um pending da campanha
-    lead = db.prepare(
-      `SELECT * FROM leads
-       WHERE campaign_id=? AND status='pending'
-       ORDER BY RANDOM() LIMIT 1`
-    ).get(campaignId);
-
-    if (!lead) return;
-
-    // Marca atomicamente como sending com a instância escolhida
-    const updated = db.prepare(
-      `UPDATE leads SET status='sending', instance_id=?, attempts=attempts+1
-       WHERE id=? AND status='pending'`
-    ).run(instanceId, lead.id);
-
-    if (updated.changes === 0) lead = null; // outro processo pegou antes
-  })();
-  return lead;
+function nextStepAt(delaySeconds) {
+  return new Date(Date.now() + delaySeconds * 1000).toISOString();
 }
 
-// --- lógica de envio --------------------------------------------------
+// ─── enviar um passo individual ───────────────────────────────────────────────
 
-async function sendLeadMessage(campaign, instance, lead) {
-  const presenceDuration = rand(2000, 4000);
+async function sendStep(instance, lead, step) {
+  const name = lead.nome || 'amigo(a)';
+
+  // Presence (simular digitação/gravação)
   await evo.sendPresence(instance, lead.numero);
-  await sleep(presenceDuration);
+  await sleep(rand(2000, 4000));
 
-  // Monta a mensagem: substitui {{nome}} se houver
-  const text = campaign.initial_message.replace(/\{\{nome\}\}/gi, lead.nome || 'amigo(a)');
-
-  await evo.sendText(instance, lead.numero, text);
-
-  db.prepare(
-    `UPDATE leads SET status='sent', sent_at=datetime('now'), instance_id=? WHERE id=?`
-  ).run(instance.id, lead.id);
-
-  db.prepare(
-    `INSERT INTO message_logs(lead_id, direction, content) VALUES(?,?,?)`
-  ).run(lead.id, 'out', text);
+  if (step.type === 'text') {
+    const text = (step.content || '').replace(/\{\{nome\}\}/gi, name);
+    await evo.sendText(instance, lead.numero, text);
+    db.prepare(`INSERT INTO message_logs(lead_id,direction,content) VALUES(?,?,?)`)
+      .run(lead.id, 'out', text);
+  } else {
+    // áudio, imagem ou vídeo
+    const b64  = media.fileToBase64(step.media_path);
+    const mime = media.getMimeType(step.media_path);
+    let caption = (step.caption || '').replace(/\{\{nome\}\}/gi, name);
+    await evo.sendMedia(instance, lead.numero, step.type, b64, mime, caption || null);
+    db.prepare(`INSERT INTO message_logs(lead_id,direction,content) VALUES(?,?,?)`)
+      .run(lead.id, 'out', `[${step.type}] ${caption}`);
+  }
 
   incrementDailyCount(instance.id);
 }
 
-// --- loop principal ---------------------------------------------------
+// ─── adquirir lead pending com lock ──────────────────────────────────────────
+
+function acquireNewLead(campaignId, instanceId) {
+  let lead = null;
+  db.transaction(() => {
+    lead = db.prepare(
+      `SELECT * FROM leads WHERE campaign_id=? AND status='pending'
+       ORDER BY RANDOM() LIMIT 1`
+    ).get(campaignId);
+    if (!lead) return;
+    const ok = db.prepare(
+      `UPDATE leads SET status='in_progress', instance_id=?, attempts=attempts+1,
+       current_step=0, next_step_at=NULL WHERE id=? AND status='pending'`
+    ).run(instanceId, lead.id);
+    if (ok.changes === 0) lead = null;
+  })();
+  return lead;
+}
+
+// ─── loop principal ───────────────────────────────────────────────────────────
 
 async function runOnce() {
   if (running) return;
   running = true;
-
   try {
-    // Busca campanhas ativas
-    const campaigns = db.prepare(
-      `SELECT * FROM campaigns WHERE status='active'`
-    ).all();
+    const campaigns = db.prepare(`SELECT * FROM campaigns WHERE status='active'`).all();
 
     for (const campaign of campaigns) {
-      // Verifica horário comercial
       if (!isBusinessHour(campaign.business_start, campaign.business_end)) continue;
 
-      // Verifica se ainda há leads pending
-      const pendingCount = db.prepare(
-        `SELECT COUNT(*) as n FROM leads WHERE campaign_id=? AND status='pending'`
-      ).get(campaign.id);
+      const steps = db.prepare(
+        `SELECT * FROM campaign_steps WHERE campaign_id=? ORDER BY step_order ASC`
+      ).all(campaign.id);
 
-      if (pendingCount.n === 0) {
-        // Verifica se todos foram processados
-        const leftCount = db.prepare(
-          `SELECT COUNT(*) as n FROM leads WHERE campaign_id=? AND status IN ('pending','sending')`
-        ).get(campaign.id);
-        if (leftCount.n === 0) {
-          db.prepare(`UPDATE campaigns SET status='finished' WHERE id=?`).run(campaign.id);
-        }
-        continue;
-      }
+      if (steps.length === 0) continue;
 
-      // Instâncias da campanha
       const instances = db.prepare(
         `SELECT i.* FROM instances i
          JOIN campaign_instances ci ON ci.instance_id=i.id
@@ -142,83 +118,133 @@ async function runOnce() {
 
       if (instances.length === 0) continue;
 
-      const batchSize = rand(campaign.batch_size_min, campaign.batch_size_max);
+      // ── 1. Leads in_progress que já têm o próximo passo vencido ──
+      const due = db.prepare(
+        `SELECT * FROM leads
+         WHERE campaign_id=? AND status='in_progress'
+           AND next_step_at IS NOT NULL AND next_step_at <= datetime('now')
+         ORDER BY next_step_at ASC LIMIT 50`
+      ).all(campaign.id);
+
+      for (const lead of due) {
+        const instance = instances.find(i => i.id === lead.instance_id) || instances[0];
+        const stepIdx  = lead.current_step; // 0-based index do próximo passo
+        if (stepIdx >= steps.length) {
+          // Todos os passos concluídos
+          db.prepare(
+            `UPDATE leads SET status='sent', sent_at=datetime('now'), next_step_at=NULL WHERE id=?`
+          ).run(lead.id);
+          continue;
+        }
+
+        const step = steps[stepIdx];
+        try {
+          await sendStep(instance, lead, step);
+          const nextIdx = stepIdx + 1;
+          if (nextIdx >= steps.length) {
+            db.prepare(
+              `UPDATE leads SET current_step=?, status='sent', sent_at=datetime('now'), next_step_at=NULL WHERE id=?`
+            ).run(nextIdx, lead.id);
+          } else {
+            const delay = steps[nextIdx].delay_seconds || 0;
+            db.prepare(
+              `UPDATE leads SET current_step=?, next_step_at=? WHERE id=?`
+            ).run(nextIdx, nextStepAt(delay), lead.id);
+          }
+        } catch (err) {
+          db.prepare(
+            `UPDATE leads SET status='failed', error_message=? WHERE id=?`
+          ).run(err.message, lead.id);
+        }
+      }
+
+      // ── 2. Novos leads (pending) ──
+      const pendingCount = db.prepare(
+        `SELECT COUNT(*) as n FROM leads WHERE campaign_id=? AND status='pending'`
+      ).get(campaign.id);
+
+      if (pendingCount.n === 0) {
+        const active = db.prepare(
+          `SELECT COUNT(*) as n FROM leads WHERE campaign_id=? AND status IN ('pending','in_progress')`
+        ).get(campaign.id);
+        if (active.n === 0) {
+          db.prepare(`UPDATE campaigns SET status='finished' WHERE id=?`).run(campaign.id);
+        }
+        continue;
+      }
+
+      const batchSize  = rand(campaign.batch_size_min, campaign.batch_size_max);
       const pauseEvery = rand(campaign.pause_every_min, campaign.pause_every_max);
+      let totalSent    = 0;
 
-      let sent = 0;
-      let totalSentThisRun = 0;
-
-      // Rotação de instâncias
       for (const instance of instances) {
-        const dailyCount = getDailyCount(instance.id);
-        const remaining = campaign.daily_limit - dailyCount;
+        const remaining = campaign.daily_limit - getDailyCount(instance.id);
         if (remaining <= 0) continue;
 
         const toSend = Math.min(batchSize, remaining);
 
         for (let i = 0; i < toSend; i++) {
-          const lead = acquireLead(campaign.id, instance.id);
-          if (!lead) break; // sem mais pending
+          const lead = acquireNewLead(campaign.id, instance.id);
+          if (!lead) break;
 
+          const firstStep = steps[0];
           try {
-            await sendLeadMessage(campaign, instance, lead);
-            sent++;
-            totalSentThisRun++;
-          } catch (err) {
-            const errMsg = err?.response?.data
-              ? JSON.stringify(err.response.data)
-              : err.message;
+            await sendStep(instance, lead, firstStep);
+            totalSent++;
 
+            const nextIdx   = 1;
+            if (nextIdx >= steps.length) {
+              // Só tinha 1 passo
+              db.prepare(
+                `UPDATE leads SET current_step=1, status='sent', sent_at=datetime('now'), next_step_at=NULL WHERE id=?`
+              ).run(lead.id);
+            } else {
+              const delay = steps[nextIdx].delay_seconds || 0;
+              db.prepare(
+                `UPDATE leads SET current_step=1, next_step_at=? WHERE id=?`
+              ).run(nextStepAt(delay), lead.id);
+            }
+          } catch (err) {
             db.prepare(
               `UPDATE leads SET status='failed', error_message=? WHERE id=?`
-            ).run(errMsg, lead.id);
-
-            db.prepare(
-              `INSERT INTO message_logs(lead_id, direction, content) VALUES(?,?,?)`
-            ).run(lead.id, 'out', 'ERRO: ' + errMsg);
+            ).run(err.message, lead.id);
           }
 
           // Pausa longa periódica
-          if (totalSentThisRun > 0 && totalSentThisRun % pauseEvery === 0) {
+          if (totalSent > 0 && totalSent % pauseEvery === 0) {
             const pauseMs = rand(campaign.pause_duration_min, campaign.pause_duration_max) * 1000;
-            console.log(`[Dispatcher] Pausa longa: ${pauseMs / 1000}s após ${totalSentThisRun} envios`);
+            console.log(`[Dispatcher] Pausa longa ${pauseMs/1000}s`);
             await sleep(pauseMs);
           } else if (i < toSend - 1) {
-            // Intervalo normal entre mensagens
-            const intervalMs = rand(campaign.interval_min, campaign.interval_max) * 1000;
-            await sleep(intervalMs);
+            await sleep(rand(campaign.interval_min, campaign.interval_max) * 1000);
           }
         }
 
-        // Pequena pausa entre troca de instâncias
+        // Pausa entre instâncias
         if (instances.indexOf(instance) < instances.length - 1) {
           await sleep(rand(3000, 8000));
         }
       }
 
-      console.log(`[Dispatcher] Campanha "${campaign.name}": ${sent} enviados`);
+      console.log(`[Dispatcher] "${campaign.name}": ${totalSent} novos + ${due.length} steps agendados processados`);
     }
   } catch (err) {
-    console.error('[Dispatcher] Erro no loop:', err.message);
+    console.error('[Dispatcher] Erro:', err.message);
   } finally {
     running = false;
   }
 }
 
 function start() {
-  if (timer) return; // já rodando
+  if (timer) return;
   console.log('[Dispatcher] Iniciado');
-  // Roda imediatamente e depois a cada 60s (intervalo base entre ciclos)
   runOnce();
-  timer = setInterval(runOnce, 60_000);
+  // Roda a cada 20s para pegar steps agendados com precisão
+  timer = setInterval(runOnce, 20_000);
 }
 
 function stop() {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-    console.log('[Dispatcher] Parado');
-  }
+  if (timer) { clearInterval(timer); timer = null; }
 }
 
 module.exports = { start, stop };

@@ -36,4 +36,22 @@ router.get('/status/:instance', async (req, res) => {
   res.json(data);
 });
 
+// POST /evolution/import — importa instâncias selecionadas para o banco local
+router.post('/import', async (req, res) => {
+  const db = require('../db/database');
+  const { names } = req.body;
+  if (!Array.isArray(names) || names.length === 0)
+    return res.status(400).json({ error: 'Nenhuma instância selecionada' });
+
+  let imported = 0;
+  for (const name of names) {
+    const existing = db.prepare('SELECT id FROM instances WHERE instance_name=?').get(name);
+    if (existing) continue;
+    db.prepare('INSERT INTO instances (name, base_url, api_key, instance_name) VALUES (?,?,?,?)')
+      .run(name, EVO_URL, EVO_KEY, name);
+    imported++;
+  }
+  res.json({ imported });
+});
+
 module.exports = router;

@@ -5,6 +5,9 @@ import Campaigns from './pages/Campaigns';
 import CampaignDetail from './pages/CampaignDetail';
 import NewCampaign from './pages/NewCampaign';
 import Settings from './pages/Settings';
+import Bots from './pages/Bots';
+import NewBot from './pages/NewBot';
+import BotDetail from './pages/BotDetail';
 
 export default function App() {
   return (
@@ -16,6 +19,9 @@ export default function App() {
         <Route path="campaigns/new" element={<NewCampaign />} />
         <Route path="campaigns/:id" element={<CampaignDetail />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="bots" element={<Bots />} />
+        <Route path="bots/new" element={<NewBot />} />
+        <Route path="bots/:id" element={<BotDetail />} />
       </Route>
     </Routes>
   );

@@ -18,6 +18,8 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 app.use('/api/instances', require('./routes/instances'));
 app.use('/api/campaigns', require('./routes/campaigns'));
 app.use('/api/settings', require('./routes/settings'));
+app.use('/api/bots', require('./routes/bots'));
+app.use('/api/evolution', require('./routes/evolution'));
 app.use('/webhook', require('./routes/webhook'));
 
 // Health check

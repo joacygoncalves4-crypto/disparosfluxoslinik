@@ -1,8 +1,9 @@
 import { NavLink } from 'react-router-dom';
-import { MessageSquare, Smartphone, Settings, Zap } from 'lucide-react';
+import { MessageSquare, Smartphone, Settings, Zap, Bot } from 'lucide-react';
 
 const links = [
   { to: '/campaigns', icon: MessageSquare, label: 'Campanhas' },
+  { to: '/bots', icon: Bot, label: 'Bots de Grupo' },
   { to: '/instances', icon: Smartphone, label: 'Instâncias' },
   { to: '/settings', icon: Settings, label: 'Configurações' },
 ];
